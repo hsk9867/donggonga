@@ -3,7 +3,7 @@ import {
   esc, rich, won, html, json, redirect, cookies, setCookie, secretOf, signToken, readToken, safeEq, hashPw, randomToken,
   limited, ipOf, str, nowIso, kst, kstDay, putSetting, allSchools, levelOf,
 } from './lib.js';
-import { removeUpload } from './worker.js';
+import { removeUpload, removeUploads } from './worker.js';
 
 const ADMIN_TTL = 12 * 3600;
 const MENU = [
@@ -18,7 +18,7 @@ function shell(ctx, title, body) {
 <link rel="icon" href="/img/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="/css/style.css?v=11"><link rel="stylesheet" href="/css/admin.css?v=11"></head>
+<link rel="stylesheet" href="/css/style.css?v=11"><link rel="stylesheet" href="/css/admin.css?v=12"></head>
 <body class="adm">
 <header class="adm-hdr"><a class="adm-brand" href="/admin"><img src="/img/logo-white.png?v=4" alt="${esc(ctx.S.site.name)} Dt센터" width="123" height="24"> 관리자</a>
   <div class="adm-hdr-r"><a href="/" target="_blank" rel="noopener">사이트 보기</a>
@@ -55,7 +55,7 @@ export async function handleAdmin(ctx) {
     const page = (error = '') => html(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><title>관리자 로그인</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-<link rel="stylesheet" href="/css/style.css?v=11"><link rel="stylesheet" href="/css/admin.css?v=11"></head>
+<link rel="stylesheet" href="/css/style.css?v=11"><link rel="stylesheet" href="/css/admin.css?v=12"></head>
 <body class="adm adm-login"><form method="post" class="card form-card form">
 <h1><img src="/img/logo.png?v=4" alt="${esc(S.site.name)} Dt센터" width="153" height="30"> 관리자</h1>
 ${error ? `<div class="alert alert-bad">${esc(error)}</div>` : ''}
@@ -100,19 +100,31 @@ ${error ? `<div class="alert alert-bad">${esc(error)}</div>` : ''}
 
   // ── 시험지·보상 ──
   if (path === '/admin/uploads' && GET) {
-    const TABS = {
-      pending: ['검수 대기', "status = 'pending'"],
-      unpaid: ['지급 대기', "status = 'approved' AND paid_at IS NULL AND reward_type != 'none'"],
-      paid: ['지급 완료', 'paid_at IS NOT NULL'],
-      rejected: ['반려', "status = 'rejected'"],
-      all: ['전체', '1 = 1'],
-    };
-    const tab = TABS[url.searchParams.get('tab')] ? url.searchParams.get('tab') : 'pending';
+    const tab = UPLOAD_TABS[url.searchParams.get('tab')] ? url.searchParams.get('tab') : 'pending';
+    const TABS = UPLOAD_TABS;
     const rows = (await db.prepare(`SELECT * FROM uploads WHERE ${TABS[tab][1]} ORDER BY id DESC LIMIT 300`).all()).results;
+    const total = (await db.prepare(`SELECT COUNT(*) AS n FROM uploads WHERE ${TABS[tab][1]}`).first()).n;
     return shell(ctx, '시험지·보상', `${flash(url)}
 <div class="tabs">${Object.entries(TABS).map(([k, [l]]) => `<a class="tab${k === tab ? ' active' : ''}" href="/admin/uploads?tab=${k}">${l}</a>`).join('')}</div>
 ${rows.length ? zipButton(`/admin/files.json?tab=${tab}`, `${TABS[tab][0]} 시험지 파일 한번에 받기 (ZIP)`, `동공아-${TABS[tab][0]}`) : ''}
-${uploadTable(rows)}`);
+<form method="post" action="/admin/uploads/delete" id="bulk-del" data-total="${total}" data-tab-name="${esc(TABS[tab][0])}">
+<input type="hidden" name="tab" value="${tab}">
+${rows.length ? `<div class="adm-bulk"><button class="btn btn-sm btn-line" name="mode" value="selected">선택 삭제</button><button class="btn btn-sm btn-danger" name="mode" value="all">${esc(TABS[tab][0])} 전체 삭제 (${total}건)</button><span class="muted small" data-bulk-count></span></div>` : ''}
+${uploadTable(rows, true)}
+</form>${bulkScript}`);
+  }
+
+  // ── 시험지 여러 건 삭제: 선택한 것 또는 지금 탭 전체. 파일(R2)도 같이 지운다
+  if (path === '/admin/uploads/delete' && !GET) {
+    const fd = await req.formData();
+    const b = { tab: fd.get('tab'), mode: fd.get('mode') };
+    const tab = UPLOAD_TABS[b.tab] ? b.tab : 'pending';
+    let ids;
+    if (b.mode === 'all') ids = (await db.prepare(`SELECT id FROM uploads WHERE ${UPLOAD_TABS[tab][1]}`).all()).results.map((r) => r.id);
+    else ids = fd.getAll('id').map((v) => parseInt(v, 10)).filter((n) => n > 0);
+    if (!ids.length) return back(`/admin/uploads?tab=${tab}`, '삭제할 접수 건을 선택해 주세요.', 'err');
+    const n = await removeUploads(env, ids);
+    return back(`/admin/uploads?tab=${tab}`, `접수 ${n}건과 올라온 파일을 삭제했습니다.`);
   }
 
   // ── 파일 한번에 받기: 파일 목록만 주고, ZIP 은 관리자 브라우저(/js/admin-zip.js)에서 만든다
@@ -405,10 +417,31 @@ function zipButton(list, label, name) {
 <span class="muted small" data-zip-msg aria-live="polite"></span></p><script src="/js/admin-zip.js?v=1" defer></script>`;
 }
 
-function uploadTable(rows) {
-  return `<div class="table-wrap card"><table class="adm-table"><thead><tr><th>#</th><th>접수일</th><th>학교</th><th>연도</th><th>시험지</th><th>장수</th><th>올린 사람</th><th>받는 방법</th><th>상태</th></tr></thead><tbody>
-${rows.map((u) => `<tr><td><a href="/admin/uploads/${u.id}">#${u.id}</a></td><td>${kst(u.created_at)}</td><td>${esc(u.school)}</td><td>${esc(u.year)}</td>
-<td><a href="/admin/uploads/${u.id}">${esc(u.subject)} · ${esc(u.paper)}</a></td><td>${u.file_count}</td><td>${esc(u.name) || '<span class="muted">비회원</span>'}${u.user_id ? ' <span class="badge">회원</span>' : ''}</td><td>${rewardText(u)}</td><td>${statePill(u)}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">해당하는 접수 건이 없습니다.</td></tr>'}
+const UPLOAD_TABS = {
+  pending: ['검수 대기', "status = 'pending'"],
+  unpaid: ['지급 대기', "status = 'approved' AND paid_at IS NULL AND reward_type != 'none'"],
+  paid: ['지급 완료', 'paid_at IS NOT NULL'],
+  rejected: ['반려', "status = 'rejected'"],
+  all: ['전체', '1 = 1'],
+};
+
+// 선택 삭제·전체 삭제 확인창과 전체 선택 체크박스
+const bulkScript = `<script>(function(){var f=document.getElementById('bulk-del');if(!f)return;
+var boxes=function(){return f.querySelectorAll('input[name=id]');};var cnt=f.querySelector('[data-bulk-count]');
+var upd=function(){var n=f.querySelectorAll('input[name=id]:checked').length;if(cnt)cnt.textContent=n?n+'건 선택됨':'';};
+var all=f.querySelector('[data-check-all]');if(all)all.addEventListener('change',function(){boxes().forEach(function(b){b.checked=all.checked;});upd();});
+f.addEventListener('change',upd);
+f.addEventListener('submit',function(e){var b=e.submitter;var mode=b&&b.value;
+if(mode==='selected'){var n=f.querySelectorAll('input[name=id]:checked').length;if(!n){e.preventDefault();alert('삭제할 접수 건을 먼저 체크해 주세요.');return;}
+if(!confirm('선택한 '+n+'건과 올라온 시험지 파일을 완전히 삭제할까요?\\n되돌릴 수 없습니다.'))e.preventDefault();}
+else if(mode==='all'){if(!confirm('['+f.dataset.tabName+'] 목록 '+f.dataset.total+'건과 올라온 시험지 파일을 모두 완전히 삭제할까요?\\n되돌릴 수 없습니다.'))e.preventDefault();
+else if(!confirm('정말 '+f.dataset.total+'건을 모두 삭제합니다. 계속할까요?'))e.preventDefault();}});})();</script>`;
+
+function uploadTable(rows, selectable = false) {
+  const ck = (u) => selectable ? `<td class="ck"><input type="checkbox" name="id" value="${u.id}" aria-label="접수 #${u.id} 선택"></td>` : '';
+  return `<div class="table-wrap card"><table class="adm-table"><thead><tr>${selectable ? '<th class="ck"><input type="checkbox" data-check-all aria-label="전체 선택"></th>' : ''}<th>#</th><th>접수일</th><th>학교</th><th>연도</th><th>시험지</th><th>장수</th><th>올린 사람</th><th>받는 방법</th><th>상태</th></tr></thead><tbody>
+${rows.map((u) => `<tr>${ck(u)}<td><a href="/admin/uploads/${u.id}">#${u.id}</a></td><td>${kst(u.created_at)}</td><td>${esc(u.school)}</td><td>${esc(u.year)}</td>
+<td><a href="/admin/uploads/${u.id}">${esc(u.subject)} · ${esc(u.paper)}</a></td><td>${u.file_count}</td><td>${esc(u.name) || '<span class="muted">비회원</span>'}${u.user_id ? ' <span class="badge">회원</span>' : ''}</td><td>${rewardText(u)}</td><td>${statePill(u)}</td></tr>`).join('') || `<tr><td colspan="${selectable ? 10 : 9}" class="empty">해당하는 접수 건이 없습니다.</td></tr>`}
 </tbody></table></div>`;
 }
 

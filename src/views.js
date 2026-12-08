@@ -304,10 +304,8 @@ ${pageHead('아직 안 올라온 시험지', `<span class="pill pill-need">업�
 // ── 회원 ──────────────────────────────────────────────────────────────
 const field = (label, input, { req = false, hint = '' } = {}) =>
   `<label class="f"><span class="f-l">${label}${req ? ' <i>*</i>' : ''}</span>${input}${hint ? `<span class="f-h">${hint}</span>` : ''}</label>`;
-const typeTabs = (base, type, next) => `<div class="tabs tabs-center">
-  ${[['parent', '학부모'], ['student', '학생']].map(([t, l]) =>
-    `<a class="tab${type === t ? ' active' : ''}" href="${base}?type=${t}${next ? `&next=${encodeURIComponent(next)}` : ''}">${l} ${base === '/login' ? '로그인' : '회원가입'}</a>`).join('')}
-</div>`;
+// 학생 회원 로그인·가입은 없앰(2026-12-08 사용자 요청) — 학부모 회원만 받는다. 예전 학생 회원도 아이디로 그대로 로그인된다
+const typeTabs = () => '';
 const schoolSelect = (S, value) => {
   const list = allSchools(S);
   const custom = value && !list.includes(value);
@@ -320,7 +318,7 @@ const gradeSelect = (value) =>
 
 export function signupPage(ctx, { type = 'parent', next = '', error = '', v = {} }) {
   const { S } = ctx;
-  const isParent = type !== 'student';
+  const isParent = true; // 학부모 회원만
   const body = `
 ${pageHead('회원가입', '회원으로 올리면 시험지 확인 결과와 보상 지급 내역을 마이페이지에서 볼 수 있어요.')}
 <section class="sec sec-top"><div class="col narrow">
@@ -345,7 +343,7 @@ ${pageHead('회원가입', '회원으로 올리면 시험지 확인 결과와 �
       <label><input type="checkbox" name="agree_sms"${v.agree_sms ? ' checked' : ''}> <span><b>[선택]</b> ${esc(S.site.name)} 문자(SMS) 수신 동의</span></label>
       <div class="agree-detail">설명회·시험지 모집 소식을 문자로 보내 드립니다. 동의하지 않아도 가입할 수 있으며, 언제든 마이페이지에서 철회할 수 있습니다.</div>
     </div>
-    <button class="btn btn-brand btn-lg btn-block">${isParent ? '학부모' : '학생'} 회원가입</button>
+    <button class="btn btn-brand btn-lg btn-block">회원가입</button>
     <p class="center muted small">이미 회원이신가요? <a href="/login${next ? `?next=${encodeURIComponent(next)}` : ''}">로그인</a></p>
   </form>
 </div></section>`;

@@ -232,6 +232,23 @@ async function examUpload(ctx) {
   return json({ status: 'accepted', id, token, member: !!user });
 }
 
+// 여러 건을 한 번에 지운다. D1 한 쿼리에 값은 100개까지라 90개씩 나눈다. 파일은 R2 에서 1000개씩 한 번에 지운다
+export async function removeUploads(env, ids) {
+  let n = 0;
+  for (let i = 0; i < ids.length; i += 90) {
+    const part = ids.slice(i, i + 90), q = part.map(() => '?').join(',');
+    const { results } = await env.DB.prepare(`SELECT r2_key FROM upload_files WHERE upload_id IN (${q})`).bind(...part).all();
+    const keys = (results || []).map((r) => r.r2_key);
+    if (keys.length) await env.FILES.deleteMany(keys);
+    const res = await env.DB.batch([
+      env.DB.prepare(`DELETE FROM upload_files WHERE upload_id IN (${q})`).bind(...part),
+      env.DB.prepare(`DELETE FROM uploads WHERE id IN (${q})`).bind(...part),
+    ]);
+    n += res[1].meta.changes || 0;
+  }
+  return n;
+}
+
 export async function removeUpload(env, id) {
   const { results } = await env.DB.prepare('SELECT r2_key FROM upload_files WHERE upload_id = ?').bind(id).all();
   for (const f of results || []) { try { await env.FILES.delete(f.r2_key); } catch { /* 이미 없으면 무시 */ } }
@@ -278,7 +295,7 @@ async function signup(ctx) {
   const { req, env, S } = ctx;
   const db = env.DB;
   const b = await form(req);
-  const type = b.type === 'student' ? 'student' : 'parent';
+  const type = 'parent'; // 학생 회원가입은 없앰 — 새 가입은 모두 학부모
   const next = safeNext(b.next);
   const v = {
     username: str(b.username, 20), cafe_nick: str(b.cafe_nick, 30),

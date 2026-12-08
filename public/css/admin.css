@@ -67,3 +67,7 @@ body.adm-login { display: grid; place-items: center; min-height: 100dvh; padding
 /* 동공아 톤 */
 .adm .card { border-radius: 6px; }
 .adm-nav a:hover, .adm-nav a[aria-current] { color: var(--accent); border-color: var(--accent); }
+/* 시험지 선택 삭제 · 전체 삭제 */
+.adm-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+.adm-table th.ck, .adm-table td.ck { width: 36px; padding-right: 0; }
+.adm-table .ck input { width: 18px; height: 18px; vertical-align: middle; cursor: pointer; }

@@ -244,6 +244,12 @@ export function d1Files(db) {
     async delete(key) {
       await db.prepare('DELETE FROM file_chunks WHERE k = ?').bind(key).run();
     },
+    async deleteMany(keys) {
+      for (let i = 0; i < keys.length; i += 90) {
+        const part = keys.slice(i, i + 90);
+        await db.prepare(`DELETE FROM file_chunks WHERE k IN (${part.map(() => '?').join(',')})`).bind(...part).run();
+      }
+    },
   };
 }
 
@@ -254,6 +260,7 @@ export function hybridFiles(r2, db) {
     put: (key, body, opt) => r2.put(key, body, opt),
     async get(key) { return (await r2.get(key)) || d1.get(key); },
     async delete(key) { await r2.delete(key); await d1.delete(key); },
+    async deleteMany(keys) { for (let i = 0; i < keys.length; i += 1000) await r2.delete(keys.slice(i, i + 1000)); await d1.deleteMany(keys); },
   };
 }
 
