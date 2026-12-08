@@ -246,3 +246,14 @@ export function d1Files(db) {
     },
   };
 }
+
+// ── R2 를 켠 뒤: 새 파일은 R2 에, 예전 파일은 R2 에 없으면 D1 file_chunks 에서 읽는다 (옮기는 동안에도 끊김 없음) ──
+export function hybridFiles(r2, db) {
+  const d1 = d1Files(db);
+  return {
+    put: (key, body, opt) => r2.put(key, body, opt),
+    async get(key) { return (await r2.get(key)) || d1.get(key); },
+    async delete(key) { await r2.delete(key); await d1.delete(key); },
+  };
+}
+

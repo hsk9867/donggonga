@@ -1,7 +1,7 @@
 // 동공아 (동탄공부잘하는아이) — Cloudflare Worker 진입점
 import {
   html, json, redirect, cookies, setCookie, secretOf, signToken, readToken, randomToken, hashPw, safeEq,
-  limited, ipOf, str, phone, nowIso, getSettings, allSchools, subjects, doneKeys, GRADES, d1Files, levelOf, papersFor,
+  limited, ipOf, str, phone, nowIso, getSettings, allSchools, subjects, doneKeys, GRADES, d1Files, hybridFiles, levelOf, papersFor,
 } from './lib.js';
 import * as V from './views.js';
 import { handleAdmin } from './admin.js';
@@ -13,7 +13,7 @@ const USER_TTL = 30 * 86400;
 
 export default {
   async fetch(req, env) {
-    if (!env.FILES) env = { ...env, FILES: d1Files(env.DB) }; // R2 가 없으면 D1 에 저장
+    env = { ...env, FILES: env.FILES ? hybridFiles(env.FILES, env.DB) : d1Files(env.DB) }; // R2 가 있으면 R2(예전 파일은 D1 에서도 읽음), 없으면 D1
     const url = new URL(req.url);
     // www.dtcenter.co.kr 로 들어오면 dtcenter.co.kr 로 옮김 (주소 하나로 통일 → 로그인 쿠키·검색 노출이 한 곳에 모임)
     if (url.hostname.startsWith('www.')) { url.hostname = url.hostname.slice(4); return Response.redirect(url.toString(), 301); }
