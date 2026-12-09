@@ -109,9 +109,41 @@ ${error ? `<div class="alert alert-bad">${esc(error)}</div>` : ''}
 ${rows.length ? zipButton(`/admin/files.json?tab=${tab}`, `${TABS[tab][0]} 시험지 파일 한번에 받기 (ZIP)`, `동공아-${TABS[tab][0]}`) : ''}
 <form method="post" action="/admin/uploads/delete" id="bulk-del" data-total="${total}" data-tab-name="${esc(TABS[tab][0])}">
 <input type="hidden" name="tab" value="${tab}">
-${rows.length ? `<div class="adm-bulk"><button class="btn btn-sm btn-line" name="mode" value="selected">선택 삭제</button><button class="btn btn-sm btn-danger" name="mode" value="all">${esc(TABS[tab][0])} 전체 삭제 (${total}건)</button><span class="muted small" data-bulk-count></span></div>` : ''}
+${rows.length ? `<div class="adm-bulk">${PAY_TABS.includes(tab) ? `<button class="btn btn-sm btn-brand" name="mode" value="pay-selected" formaction="/admin/uploads/pay">선택 입금 처리</button><button class="btn btn-sm btn-brand" name="mode" value="pay-all" formaction="/admin/uploads/pay">${esc(TABS[tab][0])} 전체 입금 처리 (${total}건)</button>` : ''}<button class="btn btn-sm btn-line" name="mode" value="selected">선택 삭제</button><button class="btn btn-sm btn-danger" name="mode" value="all">${esc(TABS[tab][0])} 전체 삭제 (${total}건)</button><span class="muted small" data-bulk-count></span></div>` : ''}
 ${uploadTable(rows, true)}
 </form>${bulkScript}`);
+  }
+
+  // ── 여러 건 입금 처리 (2026-12-10 고객 요청: 검수 대기에서 바로, 선택·전체 한 번에)
+  //    검수 대기 건은 승인까지 같이 한다. 계좌 입금을 고른(또는 아직 안 고른) 건 중 계좌가 있는 것만 처리하고,
+  //    계좌 없음·쿠폰 선택·보상 안 받음 건은 건너뛰고 몇 건인지 알려 준다. 금액은 건별 금액이 없으면 설정의 기본 금액.
+  if (path === '/admin/uploads/pay' && !GET) {
+    const fd = await req.formData();
+    const tab = PAY_TABS.includes(fd.get('tab')) ? fd.get('tab') : 'pending';
+    const here = `/admin/uploads?tab=${tab}`;
+    let ids;
+    if (fd.get('mode') === 'pay-all') ids = (await db.prepare(`SELECT id FROM uploads WHERE ${UPLOAD_TABS[tab][1]}`).all()).results.map((r) => r.id);
+    else ids = fd.getAll('id').map((v) => parseInt(v, 10)).filter((n) => n > 0);
+    if (!ids.length) return back(here, '입금 처리할 접수 건을 선택해 주세요.', 'err');
+    const now = nowIso(), base = Math.max(0, parseInt(S.reward.amount, 10) || 0);
+    let done = 0, noAcc = 0, other = 0;
+    for (let i = 0; i < ids.length; i += 90) {
+      const part = ids.slice(i, i + 90);
+      const rows = (await db.prepare(`SELECT id, status, paid_at, reward_type, account_no, amount FROM uploads WHERE id IN (${part.map(() => '?').join(',')})`).bind(...part).all()).results;
+      const ups = [];
+      for (const u of rows) {
+        if (u.paid_at || u.status === 'rejected') { other++; continue; }
+        if (u.reward_type === 'coupon' || u.reward_type === 'none') { other++; continue; }
+        if (!String(u.account_no || '').trim()) { noAcc++; continue; }
+        const amount = Math.max(0, Math.min(1000000, parseInt(u.amount, 10) || base));
+        ups.push(db.prepare("UPDATE uploads SET status = 'approved', reject_reason = '', reviewed_at = COALESCE(reviewed_at, ?), reward_type = 'bank', amount = ?, coupon_name = '', coupon_code = '', paid_at = ? WHERE id = ? AND paid_at IS NULL AND status != 'rejected'")
+          .bind(now, amount, now, u.id));
+      }
+      if (ups.length) { await db.batch(ups); done += ups.length; }
+    }
+    const skip = [noAcc ? `계좌 정보 없음 ${noAcc}건` : '', other ? `쿠폰·보상 안 받음·이미 처리 ${other}건` : ''].filter(Boolean).join(', ');
+    if (!done) return back(here, `입금 처리할 수 있는 건이 없습니다.${skip ? ' (' + skip + ')' : ''}`, 'err');
+    return back(here, `${done}건을 입금 완료로 처리했습니다.${skip ? ' 건너뜀: ' + skip + '.' : ''}`);
   }
 
   // ── 시험지 여러 건 삭제: 선택한 것 또는 지금 탭 전체. 파일(R2)도 같이 지운다
@@ -425,6 +457,9 @@ const UPLOAD_TABS = {
   all: ['전체', '1 = 1'],
 };
 
+// 일괄 입금 처리 버튼을 보여 줄 탭
+const PAY_TABS = ['pending', 'unpaid'];
+
 // 선택 삭제·전체 삭제 확인창과 전체 선택 체크박스
 const bulkScript = `<script>(function(){var f=document.getElementById('bulk-del');if(!f)return;
 var boxes=function(){return f.querySelectorAll('input[name=id]');};var cnt=f.querySelector('[data-bulk-count]');
@@ -432,6 +467,9 @@ var upd=function(){var n=f.querySelectorAll('input[name=id]:checked').length;if(
 var all=f.querySelector('[data-check-all]');if(all)all.addEventListener('change',function(){boxes().forEach(function(b){b.checked=all.checked;});upd();});
 f.addEventListener('change',upd);
 f.addEventListener('submit',function(e){var b=e.submitter;var mode=b&&b.value;
+if(mode==='pay-selected'){var k=f.querySelectorAll('input[name=id]:checked').length;if(!k){e.preventDefault();alert('입금 처리할 접수 건을 먼저 체크해 주세요.');return;}
+if(!confirm('선택한 '+k+'건을 입금 완료로 처리할까요?\\n(검수 대기 건은 승인도 같이 됩니다. 계좌가 없거나 쿠폰을 고른 건은 건너뜁니다)'))e.preventDefault();return;}
+if(mode==='pay-all'){if(!confirm('['+f.dataset.tabName+'] 목록 '+f.dataset.total+'건을 모두 입금 완료로 처리할까요?\\n(검수 대기 건은 승인도 같이 됩니다. 계좌가 없거나 쿠폰을 고른 건은 건너뜁니다)'))e.preventDefault();return;}
 if(mode==='selected'){var n=f.querySelectorAll('input[name=id]:checked').length;if(!n){e.preventDefault();alert('삭제할 접수 건을 먼저 체크해 주세요.');return;}
 if(!confirm('선택한 '+n+'건과 올라온 시험지 파일을 완전히 삭제할까요?\\n되돌릴 수 없습니다.'))e.preventDefault();}
 else if(mode==='all'){if(!confirm('['+f.dataset.tabName+'] 목록 '+f.dataset.total+'건과 올라온 시험지 파일을 모두 완전히 삭제할까요?\\n되돌릴 수 없습니다.'))e.preventDefault();
